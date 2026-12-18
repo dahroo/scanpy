@@ -580,7 +580,7 @@ def read_10x_mtx(
             compressed=compressed,
             sparse_format=sparse_format,
         )
-    if is_legacy or not gex_only:
+    if is_legacy or not gex_only or "feature_types" not in adata.var:
         return adata
     gex_rows = adata.var["feature_types"] == "Gene Expression"
     return adata[:, gex_rows].copy()
@@ -635,19 +635,26 @@ def _read_10x_mtx(
     genes = _read_str_tsv(
         path / f"{prefix}{'genes' if is_legacy else 'features'}.tsv{suffix}"
     )
+    if var_names not in {"gene_symbols", "gene_ids"}:
+        msg = "`var_names` needs to be 'gene_symbols' or 'gene_ids'"
+        raise ValueError(msg)
+    if genes.shape[1] == 1:
+        var_col, extra_col = 0, None
+    elif var_names == "gene_symbols":
+        var_col, extra_col = 1, ("gene_ids", 0)
+    else:
+        var_col, extra_col = 0, ("gene_symbols", 1)
     if var_names == "gene_symbols":
-        var_names_idx = pd.Index(genes[1].array)
+        var_names_idx = pd.Index(genes[var_col].array)
         if make_unique:
             var_names_idx = anndata.utils.make_index_unique(var_names_idx)
         adata.var_names = var_names_idx
-        adata.var["gene_ids"] = genes[0].array
-    elif var_names == "gene_ids":
-        adata.var_names = genes[0].array
-        adata.var["gene_symbols"] = genes[1].array
     else:
-        msg = "`var_names` needs to be 'gene_symbols' or 'gene_ids'"
-        raise ValueError(msg)
-    if not is_legacy:
+        adata.var_names = genes[var_col].array
+    if extra_col is not None:
+        col_name, col_idx = extra_col
+        adata.var[col_name] = genes[col_idx].array
+    if not is_legacy and genes.shape[1] >= 3:
         adata.var["feature_types"] = genes[2].array
     barcodes = _read_str_tsv(path / f"{prefix}barcodes.tsv{suffix}")
     adata.obs_names = barcodes[0].array

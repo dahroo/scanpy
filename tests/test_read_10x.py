@@ -142,6 +142,61 @@ def test_read_10x_mtx_gene_symbol_nan(
         assert not adata.var["gene_symbols"].isna().iloc[0]
 
 
+@pytest.mark.parametrize(
+    ("filename", "n_cols"),
+    [
+        pytest.param("genes.tsv", 1, id="legacy-1col"),
+        pytest.param("features.tsv", 1, id="v3-1col"),
+        pytest.param("features.tsv", 2, id="v3-2col"),
+    ],
+)
+@pytest.mark.parametrize("var_names", ["gene_symbols", "gene_ids"])
+def test_read_10x_mtx_fewer_gene_columns(
+    tmp_path: Path,
+    data_10x: Path,
+    filename: Literal["genes.tsv", "features.tsv"],
+    n_cols: int,
+    var_names: Literal["gene_symbols", "gene_ids"],
+) -> None:
+    """Read 10x mtx directories even when `genes.tsv`/`features.tsv` has < 2 or < 3 columns (#2053)."""
+    src = data_10x / "1.2.0" / "filtered_gene_bc_matrices" / "hg19_chr21"
+    dest = tmp_path / f"mtx_{filename}_{n_cols}"
+    dest.mkdir()
+    shutil.copyfile(src / "matrix.mtx", dest / "matrix.mtx")
+    shutil.copyfile(src / "barcodes.tsv", dest / "barcodes.tsv")
+    gene_lines = (src / "genes.tsv").read_text().splitlines()
+    if filename == "genes.tsv" and n_cols == 1:
+        # Duplicate a symbol to verify `make_unique=True` still works
+        first_sym = gene_lines[0].split("\t")[1]
+        second_id = gene_lines[1].split("\t")[0]
+        gene_lines[1] = f"{second_id}\t{first_sym}"
+    col_slice = slice(1, 2) if n_cols == 1 else slice(0, n_cols)
+    reduced = ["\t".join(line.split("\t")[col_slice]) for line in gene_lines]
+    (dest / filename).write_text("\n".join(reduced) + "\n")
+
+    adata = sc.io.read_10x_mtx(dest, var_names=var_names, compressed=False)
+    expected = sc.io.read_10x_mtx(src, var_names=var_names, compressed=False)
+    assert adata.shape == expected.shape
+    np.testing.assert_array_equal(adata.X.toarray(), expected.X.toarray())
+    if n_cols == 1:
+        assert list(adata.var.columns) == []
+        if var_names == "gene_symbols" and filename == "genes.tsv":
+            assert adata.var_names[1] == f"{adata.var_names[0]}-1"
+        else:
+            expected_syms = sc.io.read_10x_mtx(
+                src, var_names="gene_symbols", compressed=False
+            )
+            if var_names == "gene_symbols":
+                assert adata.var_names.equals(expected_syms.var_names)
+            else:
+                expected_raw_syms = [line.split("\t")[1] for line in gene_lines]
+                assert list(adata.var_names) == expected_raw_syms
+    else:
+        other_col = "gene_ids" if var_names == "gene_symbols" else "gene_symbols"
+        assert list(adata.var.columns) == [other_col]
+        assert_anndata_equal(adata, expected)
+
+
 def test_read_10x_h5_v1(data_10x: Path) -> None:
     spec_genome_v1 = sc.io.read_10x_h5(
         data_10x / "1.2.0" / "filtered_gene_bc_matrices_h5.h5",
