@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 import anndata
 import numpy as np
+import pandas as pd
 import pytest
 from scipy import sparse
 from sklearn.neighbors import KDTree
@@ -272,3 +273,57 @@ def test_ingest_backed(adatas, tmp_path):
         match=f"Ingest.fit is not implemented for matrices of type {type(adata_new.X)}",
     ):
         ing.fit(adata_new)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "subset_ref",
+        "ragged_with_empty_row",
+        "empty_distances",
+        "mostly_empty",
+        "sparse_rep",
+    ],
+)
+def test_ingest_ragged_distances(case: str) -> None:
+    """Ingest handles reference graphs with unequal or missing neighbor counts (#2635)."""
+    rng = np.random.default_rng(0)
+    x_ref = rng.normal(size=(60, 12)).astype(np.float32)
+    x_new = rng.normal(size=(10, 12)).astype(np.float32)
+    if case == "sparse_rep":
+        x_ref = sparse.csr_matrix(np.maximum(x_ref, 0))  # noqa: TID251
+        x_new = sparse.csr_matrix(np.maximum(x_new, 0))  # noqa: TID251
+
+    adata_ref = sc.AnnData(x_ref)
+    adata_ref.obs["label"] = pd.Categorical(["a", "b"] * 30)
+    adata_new = sc.AnnData(x_new)
+
+    sc.pp.neighbors(adata_ref, n_neighbors=8, random_state=0)
+    sc.tl.umap(adata_ref, random_state=0)
+
+    if case == "subset_ref":
+        # Subsetting after pp.neighbors drops cross-subset edges, creating ragged rows
+        adata_ref = adata_ref[:45].copy()
+    elif case == "ragged_with_empty_row":
+        lil = adata_ref.obsp["distances"].tolil()
+        lil.rows[0] = []
+        lil.data[0] = []
+        lil.rows[1] = lil.rows[1][:2]
+        lil.data[1] = lil.data[1][:2]
+        adata_ref.obsp["distances"] = lil.tocsr()
+    elif case == "empty_distances":
+        adata_ref.obsp["distances"] = sparse.csr_matrix(  # noqa: TID251
+            adata_ref.obsp["distances"].shape, dtype=np.float32
+        )
+    elif case == "mostly_empty":
+        lil = sparse.lil_matrix(adata_ref.obsp["distances"].shape, dtype=np.float32)
+        lil[0, 1] = 1.0
+        adata_ref.obsp["distances"] = lil.tocsr()
+    elif case == "sparse_rep":
+        adata_ref = adata_ref[:45].copy()
+
+    sc.tl.ingest(adata_new, adata_ref, obs="label", embedding_method="umap")
+    assert "X_umap" in adata_new.obsm
+    assert adata_new.obsm["X_umap"].shape == (10, 2)
+    assert "label" in adata_new.obs
+    assert not adata_new.obs["label"].isna().any()

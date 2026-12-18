@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import MutableMapping
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -286,15 +287,12 @@ class Ingest:
     ) -> None:
         from pynndescent import NNDescent
 
-        first_col = np.arange(distances.shape[0])[:, None]
-        init_indices = np.hstack((first_col, np.stack(distances.tolil().rows)))
-
         self._nnd_idx = NNDescent(
             data=self._rep,
             metric=self._metric,
             metric_kwds=self._metric_kwds,
             n_neighbors=self._n_neighbors,
-            init_graph=init_indices,
+            init_graph=_init_indices_from_distances(distances),
             random_state=_legacy_random_state(rng),
         )
 
@@ -569,3 +567,33 @@ class Ingest:
             adata.uns[keys.obsm] = self._adata_ref.uns[keys.obsm]
 
         return adata
+
+
+def _init_indices_from_distances(distances: CSBase) -> np.ndarray | None:
+    """Build a rectangular neighbor index array for ``NNDescent(init_graph=...)``.
+
+    Rows with fewer stored neighbors than the maximum row degree are padded with ``-1``,
+    which ``pynndescent`` skips when initializing its neighbor heap. Returns ``None``
+    when the distance matrix has no edges (or mostly empty rows) so ``NNDescent`` falls
+    back to RP-tree initialization instead.
+    """
+    csr = distances.tocsr()
+    if not csr.has_canonical_format:
+        csr = csr.copy()
+        csr.sum_duplicates()
+    n_obs = csr.shape[0]
+    lengths = np.diff(csr.indptr)
+    max_len = int(lengths.max(initial=0))
+    if max_len == 0:
+        return None
+    if (lengths == max_len).all():
+        return np.column_stack((np.arange(n_obs), csr.indices.reshape(n_obs, max_len)))
+    # NNDescent skips RP-tree init whenever `init_graph` is given, so fall back to
+    # `None` if most rows lack neighbors instead of leaving uninitialized `-1` slots.
+    if np.count_nonzero(lengths) < n_obs // 2:
+        return None
+    init_indices = np.full((n_obs, max_len + 1), -1, dtype=np.intp)
+    init_indices[:, 0] = np.arange(n_obs)
+    for i, (start, end) in enumerate(pairwise(csr.indptr)):
+        init_indices[i, 1 : 1 + (end - start)] = csr.indices[start:end]
+    return init_indices
