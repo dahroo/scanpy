@@ -168,3 +168,37 @@ def test_dendrogram_unused_categories(caplog: pytest.LogCaptureFixture) -> None:
     np.testing.assert_allclose(corr[:n, :n], expected["correlation_matrix"])
     assert np.isnan(corr[n:]).all()
     assert np.isnan(corr[:, n:]).all()
+
+
+def test_dendrogram_constant_category_raises() -> None:
+    """An observed category with constant mean gives a clear NaN-correlation error (#2357)."""
+    adata = sc.AnnData(
+        np.array([
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 2.0, 3.0],
+            [3.0, 1.0, 2.0],
+        ]),
+        obs=dict(group=pd.Categorical(["const", "const", "a", "b"])),
+    )
+    with pytest.raises(ValueError, match=r"NaN.*\['const'\]"):
+        sc.tl.dendrogram(adata, groupby="group")
+
+
+def test_dendrogram_float_asymmetry_and_nonzero_diag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tiny float asymmetry or nonzero diagonal in 1 - corr does not fail squareform (#2357)."""
+    adata = pbmc68k_reduced()[:60, :].copy()
+    orig_corr = pd.DataFrame.corr
+
+    def asymmetric_corr(self: pd.DataFrame, *args, **kwargs) -> pd.DataFrame:
+        corr = orig_corr(self, *args, **kwargs)
+        arr = corr.to_numpy(copy=True)
+        arr[0, 1] -= 1e-16
+        arr[0, 0] -= 2e-16
+        return pd.DataFrame(arr, index=corr.index, columns=corr.columns)
+
+    monkeypatch.setattr(pd.DataFrame, "corr", asymmetric_corr)
+    dat = sc.tl.dendrogram(adata, groupby="bulk_labels", out=True)
+    assert "dendrogram_info" in dat

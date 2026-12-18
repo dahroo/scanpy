@@ -206,10 +206,9 @@ def dendrogram(  # noqa: PLR0913
         )
 
     import scipy.cluster.hierarchy as sch
-    from scipy.spatial import distance
 
     corr_matrix = mean_df.T.corr(method=cor_method).clip(-1, 1)
-    corr_condensed = distance.squareform(1 - corr_matrix.loc[observed, observed])
+    corr_condensed = _corr_to_condensed(corr_matrix.loc[observed, observed])
     z_var = sch.linkage(
         corr_condensed, method=linkage_method, optimal_ordering=optimal_ordering
     )
@@ -258,3 +257,24 @@ def _add_unobserved_leaves(z_var: np.ndarray, observed: np.ndarray) -> np.ndarra
         for i, leaf in enumerate(np.flatnonzero(~observed))
     ]
     return np.vstack([z_full, extra])
+
+
+def _corr_to_condensed(corr: pd.DataFrame) -> np.ndarray:
+    """Convert an observed correlation matrix to a condensed distance vector."""
+    from scipy.spatial import distance
+
+    dist = 1 - corr.to_numpy(dtype=float, copy=True)
+    if np.isnan(dist).any():
+        bad = corr.index[np.isnan(dist).all(axis=1)].tolist()
+        if not bad:
+            bad = corr.index[np.isnan(dist).any(axis=1)].tolist()
+        msg = (
+            f"Correlation matrix contains NaN values for categories {bad!r} "
+            "(e.g. constant mean values across features), so a dendrogram cannot be computed."
+        )
+        raise ValueError(msg)
+    if np.allclose(dist, dist.T, atol=1e-12, rtol=1e-12):
+        dist = 0.5 * (dist + dist.T)
+    if np.allclose(np.diag(dist), 0.0, atol=1e-12):
+        np.fill_diagonal(dist, 0.0)
+    return distance.squareform(dist)
