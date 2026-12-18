@@ -532,6 +532,11 @@ def read_10x_mtx(
     path
         Path to directory for `.mtx` and `.tsv` files,
         e.g. './filtered_gene_bc_matrices/hg19/'.
+        By default expects Cell Ranger v3+ gzip-compressed files
+        (`matrix.mtx.gz`, `features.tsv.gz`, `barcodes.tsv.gz`).
+        Pass `compressed=False` for uncompressed v3+ files; legacy (v2-)
+        directories are detected by the presence of an uncompressed `genes.tsv`
+        and expect `matrix.mtx`, `genes.tsv`, and `barcodes.tsv`.
     var_names
         The variables index.
     make_unique
@@ -546,14 +551,15 @@ def read_10x_mtx(
         Only keep 'Gene Expression' data and ignore other feature types,
         e.g. 'Antibody Capture', 'CRISPR Guide Capture', or 'Custom'
     prefix
-        Any prefix before `matrix.mtx`, `genes.tsv` and `barcodes.tsv`. For instance,
-        if the files are named `patientA_matrix.mtx`, `patientA_genes.tsv` and
-        `patientA_barcodes.tsv` the prefix is `patientA_`.
+        Any prefix before `matrix.mtx(.gz)`, `features.tsv(.gz)` (or legacy
+        `genes.tsv`), and `barcodes.tsv(.gz)`. For instance, if the files are
+        named `patientA_matrix.mtx.gz`, `patientA_features.tsv.gz`, and
+        `patientA_barcodes.tsv.gz`, the prefix is `patientA_`.
         (Default: no prefix)
     compressed
-        Whether to expect Cell Ranger v3+ files (.mtx, features.tsv, barcodes.tsv)
-        to be gzipped. If True, '.gz' suffix is appended to filenames.
-        Set to False for STARsolo output.
+        Whether to expect Cell Ranger v3+ files (`matrix.mtx`, `features.tsv`,
+        `barcodes.tsv`) to be gzipped. If True, '.gz' suffix is appended to
+        filenames. Set to False for STARsolo output.
         Has no effect on legacy (v2-) files.
     sparse_format
         The sparse matrix format.
