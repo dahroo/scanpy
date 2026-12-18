@@ -689,3 +689,184 @@ def test_cov_sparse_dask(dtype, dtype_arg, rtol):
     np.testing.assert_allclose(gram, (x_arr.T @ x_arr) / x.shape[0])
     tol_args = dict(rtol=rtol) if rtol is not None else {}
     np.testing.assert_allclose(cov, np.cov(x_arr, rowvar=False, bias=True), **tol_args)
+
+
+def test_pca_svd_solver_kwargs_centered() -> None:
+    """`svd_solver_kwargs` forwards solver options to sklearn `PCA`."""
+    from sklearn.decomposition import PCA
+
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(50, 20))
+    kwargs = dict(
+        iterated_power=4,
+        n_oversamples=15,
+        power_iteration_normalizer="QR",
+    )
+    adata = AnnData(x.copy())
+    sc.pp.pca(
+        adata,
+        n_comps=5,
+        svd_solver="randomized",
+        svd_solver_kwargs=kwargs,
+        random_state=7,
+        dtype="float64",
+    )
+    expected = PCA(
+        n_components=5,
+        svd_solver="randomized",
+        random_state=7,
+        **kwargs,
+    ).fit_transform(x)
+    np.testing.assert_allclose(adata.obsm["X_pca"], expected)
+
+    # Sparse & dense arpack with explicit tol
+    x_sp = sparse.csr_matrix(x)  # noqa: TID251
+    adata_sp = AnnData(x_sp.copy())
+    sc.pp.pca(
+        adata_sp,
+        n_comps=5,
+        svd_solver="arpack",
+        svd_solver_kwargs={"tol": 1e-4},
+        random_state=7,
+        dtype="float64",
+    )
+    expected_sp = PCA(
+        n_components=5,
+        svd_solver="arpack",
+        tol=1e-4,
+        random_state=7,
+    ).fit_transform(x_sp)
+    np.testing.assert_allclose(adata_sp.obsm["X_pca"], expected_sp)
+
+    # Array input & proof that kwargs actually affect randomized output
+    x_arr = sc.pp.pca(
+        x.copy(),
+        n_comps=5,
+        svd_solver="randomized",
+        svd_solver_kwargs={"iterated_power": 0},
+        random_state=7,
+        dtype="float64",
+    )
+    x_arr_default = sc.pp.pca(
+        x.copy(),
+        n_comps=5,
+        svd_solver="randomized",
+        random_state=7,
+        dtype="float64",
+    )
+    assert not np.allclose(x_arr, x_arr_default)
+    np.testing.assert_allclose(
+        x_arr,
+        PCA(
+            n_components=5,
+            svd_solver="randomized",
+            iterated_power=0,
+            random_state=7,
+        ).fit_transform(x),
+    )
+
+
+def test_pca_svd_solver_kwargs_uncentered() -> None:
+    """`svd_solver_kwargs` forwards solver options to sklearn `TruncatedSVD`."""
+    from sklearn.decomposition import TruncatedSVD
+
+    rng = np.random.default_rng(1)
+    x = rng.normal(size=(50, 20))
+    kwargs = dict(
+        n_iter=3,
+        n_oversamples=12,
+        power_iteration_normalizer="LU",
+    )
+    adata = AnnData(x.copy())
+    sc.pp.pca(
+        adata,
+        n_comps=5,
+        zero_center=False,
+        svd_solver="randomized",
+        svd_solver_kwargs=kwargs,
+        random_state=11,
+        dtype="float64",
+    )
+    expected = TruncatedSVD(
+        n_components=5,
+        algorithm="randomized",
+        random_state=11,
+        **kwargs,
+    ).fit_transform(x)
+    np.testing.assert_allclose(adata.obsm["X_pca"], expected)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "pca_kwargs", "match"),
+    [
+        pytest.param(
+            {"unknown_param": 1},
+            {},
+            r"Unknown `svd_solver_kwargs`",
+            id="unknown",
+        ),
+        pytest.param(
+            {"n_components": 2},
+            {},
+            r"Unknown `svd_solver_kwargs`",
+            id="non-solver-param",
+        ),
+        pytest.param(
+            {"n_iter": 3},
+            {"zero_center": True},
+            r"Unsupported `svd_solver_kwargs`",
+            id="n_iter-with-pca",
+        ),
+        pytest.param(
+            {"iterated_power": 3},
+            {"zero_center": False},
+            r"Unsupported `svd_solver_kwargs`",
+            id="iterated_power-with-truncated_svd",
+        ),
+        pytest.param(
+            {"tol": 1e-3},
+            {"chunked": True},
+            r"Unsupported `svd_solver_kwargs`",
+            id="chunked",
+        ),
+        pytest.param(
+            {"tol": 1e-3},
+            {"svd_solver": "lobpcg"},
+            r"Unsupported `svd_solver_kwargs`",
+            id="lobpcg",
+        ),
+    ],
+)
+def test_pca_svd_solver_kwargs_errors(
+    kwargs: dict[str, object], pca_kwargs: dict[str, object], match: str
+) -> None:
+    x = (
+        sparse.csr_matrix(A_list.astype("float64"))  # noqa: TID251
+        if pca_kwargs.get("svd_solver") == "lobpcg"
+        else A_list.astype("float64")
+    )
+    adata = AnnData(x)
+    with pytest.raises(TypeError, match=match):
+        sc.pp.pca(adata, n_comps=2, svd_solver_kwargs=kwargs, **pca_kwargs)
+
+
+def test_pca_svd_solver_kwargs_empty_and_invalid_value() -> None:
+    adata = AnnData(A_list.astype("float64"))
+    # Empty mapping is accepted even for backends without solver kwargs
+    sc.pp.pca(adata, n_comps=2, chunked=True, svd_solver_kwargs={})
+    # Invalid parameter value is validated by scikit-learn
+    with pytest.raises(ValueError, match=r"tol"):
+        sc.pp.pca(adata, n_comps=2, svd_solver_kwargs={"tol": -1.0})
+
+
+@needs.dask
+def test_pca_svd_solver_kwargs_sparse_dask_error() -> None:
+    adata = pbmc3k_normalized()[:20, :100].copy()
+    adata.X = next(
+        at.values[0]
+        for at in VALID_ARRAY_TYPES
+        if "dask_array_sparse-1d_chunked" in at.id
+    )(adata.X)
+    with pytest.raises(TypeError, match=r"Unsupported `svd_solver_kwargs`"):
+        sc.pp.pca(adata, n_comps=2, mask=None, svd_solver_kwargs={"tol": 1e-3})
+    sc.pp.pca(adata, n_comps=2, mask=None, svd_solver_kwargs={})

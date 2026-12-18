@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from ..neighbors import neighbors
 from ..neighbors._bbknn import bbknn
 from ..neighbors._types import NeighborsOut, NeighborsResult
@@ -30,6 +32,9 @@ from ._simple import (
     sample,
     sqrt,
 )
+
+if TYPE_CHECKING:
+    from ._pca import SvdSolverKwargs  # noqa: F401
 
 __all__ = [
     "HashsoloOut",
