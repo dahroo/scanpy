@@ -255,7 +255,12 @@ def umap(  # noqa: PLR0913
         a=a, b=b, compatibility_layout=compatibility_layout, **meta_random_state
     )
     init_coords = _init_coords(
-        adata, init_pos, rng=rng, conns=conns, compatibility_layout=compatibility_layout
+        adata,
+        init_pos,
+        n_components=n_components,
+        rng=rng,
+        conns=conns,
+        compatibility_layout=compatibility_layout,
     )
     x = _umap_data(adata, conns, rep, neigh_params, n_components=n_components)
     densmap_kwds = {}
@@ -339,12 +344,14 @@ def _init_coords(
     adata: AnnData,
     init_pos: _InitPos | MultiAcc | ItemAcc | str | np.ndarray | None,
     *,
+    n_components: int,
     rng: np.random.Generator,
     conns: CSBase,
     compatibility_layout: bool,
 ) -> np.ndarray | str | None:
     """Resolve `init_pos` into coordinates or a method name umap-learn understands."""
     v1 = settings.preset is Preset.ScanpyV1
+    from_paga = False
     match init_pos:
         case str() if init_pos == "auto" and compatibility_layout:
             return "spectral"  # umap-learn <0.6 has no 'auto'
@@ -352,6 +359,7 @@ def _init_coords(
             coords = adata.obsm[init_pos]
         case str() if init_pos == "paga":
             coords = get_init_pos_from_paga(adata, rng=rng, adjacency=conns)
+            from_paga = True
         case str() if init_pos in get_literal_vals(_InitPos):
             return init_pos  # let umap handle it
         # umap-learn’s `simplicial_set_embedding` doesn’t validate `init`
@@ -367,11 +375,32 @@ def _init_coords(
             coords = get_init_pos_from_paga(
                 adata, rng=rng, adjacency=conns, paga=init_pos
             )
+            from_paga = True
         case None:
             return None
         case _:
             coords = init_pos
-    return check_array(coords, dtype=np.float32, accept_sparse=False)
+    return _validate_init_coords(coords, n_components=n_components, from_paga=from_paga)
+
+
+def _validate_init_coords(
+    coords: object, *, n_components: int, from_paga: bool
+) -> np.ndarray:
+    arr = check_array(coords, dtype=np.float32, accept_sparse=False)
+    if arr.shape[1] != n_components:
+        if from_paga:
+            msg = (
+                f"`init_pos` initialized from PAGA has {arr.shape[1]} dimensions, "
+                f"but `n_components={n_components}`. Use a different `init_pos` "
+                f"(e.g. `'spectral'`) or set `n_components={arr.shape[1]}`."
+            )
+        else:
+            msg = (
+                f"`init_pos` has {arr.shape[1]} columns, "
+                f"but `n_components={n_components}`."
+            )
+        raise ValueError(msg)
+    return arr
 
 
 def _umap_data(

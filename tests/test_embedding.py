@@ -110,6 +110,45 @@ def test_init_paga(func: Callable[..., object], *, acc: bool) -> None:
             func(pbmc, init_pos=A.uns["umap"])
 
 
+@pytest.mark.parametrize("n_components", [1, 3])
+@pytest.mark.parametrize(
+    "init_pos",
+    [
+        pytest.param("paga", id="paga"),
+        pytest.param("array", id="array"),
+        pytest.param("acc", id="acc", marks=needs.anndata_uns_acc),
+    ],
+)
+def test_umap_init_pos_n_components_mismatch(n_components: int, init_pos: str) -> None:
+    """`tl.umap` rejects initial coordinates whose width disagrees with `n_components` (#306)."""
+    from scipy.sparse import csr_matrix  # noqa: TID251
+
+    pbmc = pbmc68k_reduced()[:40, :].copy()
+    cats = pbmc.obs["bulk_labels"].cat.remove_unused_categories()
+    pbmc.obs["bulk_labels"] = cats
+    n_cats = len(cats.cat.categories)
+    paga = {
+        "groups": "bulk_labels",
+        "connectivities": csr_matrix(np.eye(n_cats)),
+        "pos": np.random.default_rng(0).random((n_cats, 2)),
+    }
+    if init_pos == "paga":
+        pbmc.uns["paga"] = paga
+        init: object = "paga"
+        match = rf"PAGA.*2.*n_components={n_components}"
+    elif init_pos == "acc":
+        from anndata.acc import A
+
+        pbmc.uns["mine"] = paga
+        init = A.uns["mine"]
+        match = rf"PAGA.*2.*n_components={n_components}"
+    else:
+        init = pbmc.obsm["X_pca"][:, :2]
+        match = rf"2.*n_components={n_components}"
+    with pytest.raises(ValueError, match=match):
+        sc.tl.umap(pbmc, init_pos=init, n_components=n_components, maxiter=2)
+
+
 @pytest.mark.parametrize(
     "preset",
     [
